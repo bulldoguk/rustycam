@@ -24,6 +24,8 @@ async fn main() -> Result<()> {
     storage::init_dirs(&cfg.storage).await?;
     let db = storage::init_db(&cfg.database).await?;
 
+    let camera_ids = cfg.cameras.iter().map(|c| c.id.clone()).collect();
+
     for cam in cfg.cameras {
         let storage_cfg = cfg.storage.clone();
         let db = db.clone();
@@ -41,5 +43,5 @@ async fn main() -> Result<()> {
         });
     }
 
-    server::run(cfg.server).await
+    server::run(cfg.server, cfg.storage, camera_ids).await
 }
