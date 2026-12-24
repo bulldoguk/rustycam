@@ -1,8 +1,9 @@
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chrono::Utc;
-use quick_xml::events::Event;
-use quick_xml::Reader;
+use quick_xml::escape::resolve_predefined_entity;
+use quick_xml::events::{BytesRef, Event};
+use quick_xml::{Reader, XmlVersion};
 use rand::RngCore;
 use sha1::{Digest, Sha1};
 use tracing::{debug, warn};
@@ -39,7 +40,7 @@ pub struct OnvifEvent {
 
 fn ws_security_header(username: &str, password: &str) -> String {
     let mut nonce_raw = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut nonce_raw);
+    rand::rng().fill_bytes(&mut nonce_raw);
     let nonce_b64 = B64.encode(nonce_raw);
     let created = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
 
@@ -190,21 +191,22 @@ pub async fn renew(client: &reqwest::Client, endpoint: &str, cam: &CameraConfig)
 fn parse_events(xml: &str, camera_id: &str) -> Result<Vec<OnvifEvent>> {
     let mut events: Vec<OnvifEvent> = Vec::new();
     let mut reader = Reader::from_str(xml);
-    reader.trim_text(true);
     let mut current_topic: Option<String> = None;
-    let mut in_topic = false;
+    // Text of the <Topic> being read. quick-xml reports `&amp;` and friends as
+    // events of their own, so one text can arrive in several pieces.
+    let mut topic_text: Option<String> = None;
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
                 let local = local_name(&e.name());
                 if local == "Topic" {
-                    in_topic = true;
+                    topic_text = Some(String::new());
                 }
                 // Look for SimpleItem with alarm state values
                 if local == "SimpleItem" {
-                    let name = attr_value(&e, b"Name").unwrap_or_default();
-                    let value = attr_value(&e, b"Value").unwrap_or_default();
+                    let name = attr_value(&e, "Name").unwrap_or_default();
+                    let value = attr_value(&e, "Value").unwrap_or_default();
                     let is_active =
                         matches!(value.to_lowercase().as_str(), "true" | "1" | "active");
 
@@ -229,9 +231,20 @@ fn parse_events(xml: &str, camera_id: &str) -> Result<Vec<OnvifEvent>> {
                     }
                 }
             }
-            Ok(Event::Text(e)) if in_topic => {
-                current_topic = Some(e.unescape().unwrap_or_default().trim().to_string());
-                in_topic = false;
+            Ok(Event::Text(e)) => {
+                if let Some(text) = &mut topic_text {
+                    text.push_str(&e.xml10_content());
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if let Some(text) = &mut topic_text {
+                    push_ref(text, &e);
+                }
+            }
+            Ok(Event::End(e)) if local_name(&e.name()) == "Topic" => {
+                if let Some(text) = topic_text.take() {
+                    current_topic = Some(text.trim().to_string());
+                }
             }
             Ok(Event::Eof) => break,
             Err(e) => bail!("XML parse error: {e}"),
@@ -244,36 +257,62 @@ fn parse_events(xml: &str, camera_id: &str) -> Result<Vec<OnvifEvent>> {
 
 fn extract_text(xml: &str, tag: &str) -> Option<String> {
     let mut reader = Reader::from_str(xml);
-    reader.trim_text(true);
-    let mut in_tag = false;
+    let mut text: Option<String> = None;
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) if local_name(&e.name()) == tag => {
-                in_tag = true;
+                text = Some(String::new());
             }
-            Ok(Event::Text(e)) if in_tag => {
-                return Some(e.unescape().ok()?.trim().to_string());
+            Ok(Event::Text(e)) => {
+                if let Some(text) = &mut text {
+                    text.push_str(&e.xml10_content());
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if let Some(text) = &mut text {
+                    push_ref(text, &e);
+                }
             }
             Ok(Event::Eof) | Err(_) => break,
             _ => {
-                in_tag = false;
+                // The text has ended. Skip an element with none and keep looking.
+                if let Some(text) = text.take() {
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        return Some(text.to_string());
+                    }
+                }
             }
         }
     }
     None
 }
 
-fn local_name(name: &quick_xml::name::QName) -> String {
-    let bytes = name.local_name().as_ref().to_vec();
-    String::from_utf8_lossy(&bytes).to_string()
+/// Append what a reference (`&amp;`, `&#38;`) stands for. One we can't resolve is kept as written.
+fn push_ref(text: &mut String, reference: &BytesRef) {
+    match reference.resolve_char_ref() {
+        Ok(Some(c)) => text.push(c),
+        _ => match resolve_predefined_entity(reference) {
+            Some(value) => text.push_str(value),
+            None => {
+                text.push('&');
+                text.push_str(reference);
+                text.push(';');
+            }
+        },
+    }
 }
 
-fn attr_value(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
+fn local_name(name: &quick_xml::name::QName) -> String {
+    name.local_name().as_ref().to_string()
+}
+
+fn attr_value(e: &quick_xml::events::BytesStart, key: &str) -> Option<String> {
     e.attributes()
         .flatten()
         .find(|a| a.key.local_name().as_ref() == key)
-        .and_then(|a| a.unescape_value().ok())
+        .and_then(|a| a.normalized_value(XmlVersion::Implicit1_0).ok())
         .map(|v| v.to_string())
 }
 
@@ -343,5 +382,64 @@ mod tests {
     fn extract_text_missing_tag_returns_none() {
         let xml = r#"<root><Other>value</Other></root>"#;
         assert_eq!(extract_text(xml, "Address"), None);
+    }
+
+    // A subscription address with a query string: `&amp;` arrives as an event of its own.
+    #[test]
+    fn extract_text_joins_text_around_references() {
+        let xml = r#"<r><a:Address>
+          http://192.168.1.1/sub?Idx=1&amp;x=2&#38;y=3
+        </a:Address></r>"#;
+        assert_eq!(
+            extract_text(xml, "Address"),
+            Some("http://192.168.1.1/sub?Idx=1&x=2&y=3".to_string())
+        );
+    }
+
+    #[test]
+    fn extract_text_skips_an_empty_element() {
+        let xml = r#"<r><Address/><Address></Address><Address>http://b</Address></r>"#;
+        assert_eq!(extract_text(xml, "Address"), Some("http://b".to_string()));
+    }
+
+    #[test]
+    fn topic_and_attributes_with_references_and_whitespace() {
+        let xml = pull_messages_response("\n  tns1:A&amp;B/VehicleDetection \n", "&#116;rue");
+        let events = parse_events(&xml, "cam").unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].topic, "tns1:A&B/VehicleDetection");
+        assert!(events[0].is_active);
+    }
+
+    #[test]
+    fn each_message_keeps_its_own_topic() {
+        let one = pull_messages_response("tns1:RuleEngine/MyRuleDetector/PeopleDetect", "true");
+        let two = pull_messages_response("tns1:RuleEngine/CellMotionDetector/Motion", "true");
+        let body = |x: &str| x.split_once("?>").unwrap().1.to_string();
+        let xml = format!("<all>{}{}</all>", body(&one), body(&two));
+        let events = parse_events(&xml, "cam").unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].topic.ends_with("PeopleDetect"));
+    }
+
+    #[test]
+    fn broken_xml_is_an_error() {
+        assert!(parse_events("<a><b></a>", "cam").is_err());
+    }
+
+    // WS-Security PasswordDigest = Base64(SHA1(nonce + created + password)).
+    // Checked from the header's own fields, so a change in how the nonce, hash or base64 is
+    // produced can't lock us out of the cameras unnoticed.
+    #[test]
+    fn digest_matches_the_header_fields() {
+        let header = ws_security_header("user", "pw");
+        let field = |tag: &str| extract_text(&header, tag).unwrap();
+        let nonce = B64.decode(field("Nonce")).unwrap();
+        assert_eq!(nonce.len(), 16);
+        let mut h = Sha1::new();
+        h.update(&nonce);
+        h.update(field("Created").as_bytes());
+        h.update(b"pw");
+        assert_eq!(field("Password"), B64.encode(h.finalize()));
     }
 }

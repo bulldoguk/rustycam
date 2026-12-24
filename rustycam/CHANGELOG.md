@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.26 (2026-12-24)
+
+### Changed
+- Runtime image moves from Alpine 3.21 to 3.25, which brings a newer ffmpeg and exiftool.
+- Rust 1.100.1, and current versions of every crate, including new major or breaking releases of axum (0.8), toml (1.2), sqlx (0.8), sha1 (0.11), base64 (0.23), rand (0.9) and quick-xml (0.42).
+- The ONVIF parser now joins text that quick-xml delivers in pieces. The new version reports `&amp;` and similar as separate events, so without this a subscription address with a query string would have been cut off at the first `&`.
+
+### Tests
+- ONVIF: references inside addresses, topics and attributes, empty elements, several messages in one reply, broken XML, and the login digest.
+
 ## 0.1.25 (2026-08-09)
 
 ### Added
