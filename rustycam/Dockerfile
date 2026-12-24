@@ -1,4 +1,4 @@
-FROM rust:1.100.0-alpine AS builder
+FROM rust:1.100.1-alpine AS builder
 
 RUN apk add --no-cache musl-dev pkgconfig gcc
 
@@ -10,7 +10,7 @@ COPY migrations ./migrations
 RUN cargo build --release
 
 # ---- runtime ----
-FROM alpine:3.21
+FROM alpine:3.25
 
 RUN apk add --no-cache ffmpeg ca-certificates jq bash exiftool tzdata
 
