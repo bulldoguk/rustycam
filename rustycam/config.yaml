@@ -1,5 +1,5 @@
 name: RustyCam NVR
-version: "0.1.26"
+version: "0.1.27"
 slug: rustycam
 description: RTSP camera capture and NVR — stores footage to your NAS
 url: https://github.com/bulldoguk/rustycam
@@ -35,6 +35,7 @@ schema:
   post_event_seconds: int(1,300)
   idle_debounce_seconds: int(1,600)
   max_session_seconds: int(1,3600)
+  feed_stall_seconds: int(10,600)?
   cameras:
     - id: str
       name: str

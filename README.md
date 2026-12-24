@@ -75,7 +75,7 @@ Only AI-classification events trigger captures. Raw motion alarms are intentiona
 
 ## Web UI
 
-The add-on exposes a health endpoint at `http://<ha-ip>:8090/health`. A full UI is planned for a future release.
+The add-on exposes a health endpoint at `http://<ha-ip>:8090/health`, and `http://<ha-ip>:8090/status` reports storage and whether each camera feed is delivering video (`feeds_ok`). A full UI is planned for a future release.
 
 ## Camera compatibility
 

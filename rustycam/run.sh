@@ -8,6 +8,7 @@ PRE_EVENT=$(jq -r '.pre_event_seconds' "$OPTIONS")
 POST_EVENT=$(jq -r '.post_event_seconds' "$OPTIONS")
 IDLE_DEBOUNCE=$(jq -r '.idle_debounce_seconds' "$OPTIONS")
 MAX_SESSION=$(jq -r '.max_session_seconds' "$OPTIONS")
+FEED_STALL=$(jq -r '.feed_stall_seconds // 30' "$OPTIONS")
 REQUIRE_MOUNT=$(jq -r '.require_mount // false' "$OPTIONS")
 
 # When storage_path is meant to be a network mount, do NOT mkdir it. Creating
@@ -42,6 +43,7 @@ pre_event_seconds = $PRE_EVENT
 post_event_seconds = $POST_EVENT
 idle_debounce_seconds = $IDLE_DEBOUNCE
 max_session_seconds = $MAX_SESSION
+feed_stall_seconds = $FEED_STALL
 require_mount = $REQUIRE_MOUNT
 
 [database]

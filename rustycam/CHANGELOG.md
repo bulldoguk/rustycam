@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.27 (2026-12-24)
+
+### Fixed
+- **A frozen camera feed is now restarted.** ffmpeg can stop receiving video without exiting, and RustyCam only checked for an exit. Every later event was then saved with the same old clip, logged as "Clip saved". A feed with no new video for `feed_stall_seconds` (new optional setting, default 30) is now killed and restarted.
+- **Old video is never saved as a new clip.** A clip only uses video from its event's time window. If nothing arrived after the event, the clip fails with "the camera feed is frozen" in the log. The photo is still saved.
+- A restarted feed no longer ignores events while it warms up: the photo is saved, with a shorter clip.
+- A crashed camera task no longer leaves its old ffmpeg running beside the new one.
+
+### Added
+- `GET /status` reports `feeds_ok`, plus `feed_ok` and `last_video_seconds_ago` for each camera, so Home Assistant can alert on a frozen feed.
+
 ## 0.1.26 (2026-12-24)
 
 ### Changed

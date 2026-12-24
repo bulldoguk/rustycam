@@ -29,6 +29,10 @@ pub struct StorageConfig {
     pub idle_debounce_seconds: u64,
     #[serde(default = "default_max_session_seconds")]
     pub max_session_seconds: u64,
+    /// A camera feed with no new video for this long counts as frozen: its
+    /// ffmpeg is restarted and `/status` reports it.
+    #[serde(default = "default_feed_stall_seconds")]
+    pub feed_stall_seconds: u64,
     /// Treat `base_path` as a network mount: refuse to start, and drop events
     /// rather than write, whenever it is not actually mounted. Defaults to false
     /// so a plain local `storage_path` keeps working unchanged.
@@ -42,6 +46,10 @@ fn default_idle_debounce_seconds() -> u64 {
 
 fn default_max_session_seconds() -> u64 {
     60
+}
+
+fn default_feed_stall_seconds() -> u64 {
+    30
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -138,6 +146,7 @@ excluded_topics = ["VehicleDetect"]
     #[test]
     fn idle_debounce_and_max_session_default_when_omitted() {
         let config = parse(SAMPLE).unwrap();
+        assert_eq!(config.storage.feed_stall_seconds, 30);
         assert_eq!(config.storage.idle_debounce_seconds, 30);
         assert_eq!(config.storage.max_session_seconds, 60);
     }

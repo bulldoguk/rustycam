@@ -180,6 +180,7 @@ mod tests {
             post_event_seconds: 15,
             idle_debounce_seconds: 30,
             max_session_seconds: 60,
+            feed_stall_seconds: 30,
             require_mount,
         }
     }

@@ -1,7 +1,7 @@
 use anyhow::Result;
 use chrono::Utc;
 use sqlx::SqlitePool;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tracing::{info, warn};
 
 use crate::capture;
@@ -48,11 +48,12 @@ pub async fn run(config: CameraConfig, storage_cfg: StorageConfig, db: SqlitePoo
         .build()?;
 
     let mut ring = capture::start_ring_buffer(&config, &storage_cfg).await?;
+    let mut ring_started = SystemTime::now();
     let mut subscription = onvif::subscribe(&http, &config).await?;
 
     // Wait for the ring buffer to accumulate pre_event_seconds of footage
     // before accepting triggers, so clips always have full pre-event context.
-    let mut warmup_until = Instant::now() + Duration::from_secs(storage_cfg.pre_event_seconds);
+    let warmup_until = Instant::now() + Duration::from_secs(storage_cfg.pre_event_seconds);
 
     // Session tracking for capture debounce: a "session" is a run of triggers
     // close enough together to be the same visit. We capture once at session
@@ -65,6 +66,42 @@ pub async fn run(config: CameraConfig, storage_cfg: StorageConfig, db: SqlitePoo
     let mut last_renew = Instant::now();
 
     loop {
+        // Restart the ring buffer if ffmpeg died, or if it is still running but
+        // no longer delivering video. Checked first, so a failing ONVIF
+        // subscription cannot hold it up.
+        let problem = match ring.try_wait() {
+            Ok(Some(_)) => Some("process exited"),
+            Ok(None) => capture::feed_stalled(
+                capture::newest_segment_time(&storage_cfg, &config.id),
+                ring_started,
+                SystemTime::now(),
+                Duration::from_secs(storage_cfg.feed_stall_seconds),
+            )
+            .then_some("feed is frozen (no new video)"),
+            Err(e) => {
+                warn!("[{}] Ring buffer status check error: {e}", config.id);
+                None
+            }
+        };
+        if let Some(problem) = problem {
+            warn!("[{}] Ring buffer {problem}, restarting", config.id);
+            // Kill and wait: two ffmpegs must never write the same segments.
+            let _ = ring.kill().await;
+            match capture::start_ring_buffer(&config, &storage_cfg).await {
+                Ok(r) => {
+                    ring = r;
+                    ring_started = SystemTime::now();
+                    // No new warm-up here: a photo with a short clip beats
+                    // ignoring visitors each time a bad feed restarts.
+                }
+                Err(e) => {
+                    warn!("[{}] Failed to restart ring buffer: {e}", config.id);
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    continue;
+                }
+            }
+        }
+
         // Renew ONVIF subscription before it expires
         if last_renew.elapsed() > Duration::from_secs(RENEW_INTERVAL_SECS) {
             if let Err(e) = onvif::renew(&http, &subscription, &config).await {
@@ -79,28 +116,6 @@ pub async fn run(config: CameraConfig, storage_cfg: StorageConfig, db: SqlitePoo
                 }
             }
             last_renew = Instant::now();
-        }
-
-        // Restart ring buffer if ffmpeg died
-        match ring.try_wait() {
-            Ok(Some(_)) => {
-                warn!("[{}] Ring buffer process exited, restarting", config.id);
-                match capture::start_ring_buffer(&config, &storage_cfg).await {
-                    Ok(r) => {
-                        ring = r;
-                        // Reset warmup — new ring buffer has no pre-event footage yet
-                        warmup_until =
-                            Instant::now() + Duration::from_secs(storage_cfg.pre_event_seconds);
-                    }
-                    Err(e) => {
-                        warn!("[{}] Failed to restart ring buffer: {e}", config.id);
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                        continue;
-                    }
-                }
-            }
-            Ok(None) => {} // still running
-            Err(e) => warn!("[{}] Ring buffer status check error: {e}", config.id),
         }
 
         // Long-poll: blocks here up to PULL_TIMEOUT_SECS, returns immediately on event
