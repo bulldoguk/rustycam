@@ -4,7 +4,7 @@ use chrono::Utc;
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::{BytesRef, Event};
 use quick_xml::{Reader, XmlVersion};
-use rand::RngCore;
+use rand::Rng;
 use sha1::{Digest, Sha1};
 use tracing::{debug, warn};
 
